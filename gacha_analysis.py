@@ -148,6 +148,12 @@ def analyze_pity_building_roi(
     current_pool_pulls: 该垫刀池已经抽了多少抽 (用于判断 30 抽和 60 抽奖励判定)
     is_next_pool_target: 下一个池子是否是我们要追求的 UP 池
     """
+    # 概率常数
+    P_DISTORTED_LIMITED = 2 / 7  # 歪了时是限定的概率
+    # 垫刀池中单个六星是限定的期望 = 0.5 (当期UP) + 0.5 * 2/7 (歪到其他限定) = 9/14
+    EXPECTED_LIMITED_PER_6_IN_PITY = 0.5 + 0.5 * P_DISTORTED_LIMITED
+    # 武器抽换算：1个六星 = 2000配额，1980配额 = 10抽，即 1个六星 = 2000/198 = 10.101抽
+    WEAPON_PULLS_PER_6STAR = 2000 / 198
 
     # --- 辅助函数：模拟免费垫刀 10 抽的后果 ---
     # 逻辑：给定初始水位，进行 10 抽计入保底的免费抽。计算期望拿到的六星及结束时的期望水位。
@@ -186,10 +192,15 @@ def analyze_pity_building_roi(
     e_6star_direct = calc_expected_6stars(
         y_start, opening_free_count=direct_opening_free
     )
+    # 基准限定期望 = 1 (最后的UP) + (总六星 - 1) * 2/7 (中间歪出来的限定)
+    e_limited_direct = 1 + (e_6star_direct - 1) * P_DISTORTED_LIMITED
+    # 基准武器抽期望
+    e_weapon_direct = e_6star_direct * WEAPON_PULLS_PER_6STAR
 
     # --- 第二步：模拟垫刀过程 ---
     # 策略：一抽一抽模拟，如果中途获得六星，立即停止物理投入，转入计算后续收益。
     exp_6_in_pity = 0.0
+    exp_limited_in_pity = 0.0
     exp_pulls_in_pity_actual = 0.0  # 物理投入期望
     prob_alive = 1.0  # 垫刀过程中未出六星的概率
     current_y = y_start  # 实时水位
@@ -197,6 +208,7 @@ def analyze_pity_building_roi(
     # 策略 2 的后续汇总 (加权期望)
     e_p_after_strategy2 = 0.0
     e_6_after_strategy2 = 0.0
+    e_lim_after_strategy2 = 0.0
 
     EXP_6_IN_30_GIFT = 10 * 0.008
 
@@ -209,6 +221,7 @@ def analyze_pity_building_roi(
 
         # 1. 此时出金的收益
         exp_6_in_pity += p_this_pull_hit * 1  # 垫出的这颗 6 星
+        exp_limited_in_pity += p_this_pull_hit * EXPECTED_LIMITED_PER_6_IN_PITY
         exp_pulls_in_pity_actual += p_this_pull_hit * i  # 物理投入为 i 抽
 
         # 判定此时是否已经触发了 60 抽奖励 (注意：如果就在第 60 抽触发了 6 星，赠品依然发放)
@@ -216,32 +229,40 @@ def analyze_pity_building_roi(
 
         # 计算“出金停止”后的后续收益 (水位归 0)
         if has_60_at_this_point and is_next_pool_target:
-            e_p_after_strategy2 += p_this_pull_hit * calc_expected_pulls(
-                0, opening_free_count=20
-            )
-            e_6_after_strategy2 += p_this_pull_hit * calc_expected_6stars(
-                0, opening_free_count=20
+            e_p60 = calc_expected_pulls(0, opening_free_count=20)
+            e_660 = calc_expected_6stars(0, opening_free_count=20)
+            e_p_after_strategy2 += p_this_pull_hit * e_p60
+            e_6_after_strategy2 += p_this_pull_hit * e_660
+            e_lim_after_strategy2 += p_this_pull_hit * (
+                1 + (e_660 - 1) * P_DISTORTED_LIMITED
             )
         elif has_60_at_this_point and not is_next_pool_target:
             # 下个池不是目标，先免费垫 10 抽，水位从 0 变动到 y_after_free_hit
             ex_6, y_af = simulate_10_pity_free(0)
-            e_p_after_strategy2 += p_this_pull_hit * calc_expected_pulls(
-                y_af, opening_free_count=10
-            )
-            e_6_after_strategy2 += p_this_pull_hit * (
-                ex_6 + calc_expected_6stars(y_af, opening_free_count=10)
+            e_p60_next = calc_expected_pulls(y_af, opening_free_count=10)
+            e_660_next = calc_expected_6stars(y_af, opening_free_count=10)
+            e_p_after_strategy2 += p_this_pull_hit * e_p60_next
+            e_6_after_strategy2 += p_this_pull_hit * (ex_6 + e_660_next)
+            # ex_6 属于垫刀池的收益
+            e_lim_after_strategy2 += p_this_pull_hit * (
+                ex_6 * EXPECTED_LIMITED_PER_6_IN_PITY
+                + (1 + (e_660_next - 1) * P_DISTORTED_LIMITED)
             )
         else:
-            e_p_after_strategy2 += p_this_pull_hit * calc_expected_pulls(
-                0, opening_free_count=10
-            )
-            e_6_after_strategy2 += p_this_pull_hit * calc_expected_6stars(
-                0, opening_free_count=10
+            e_pd_basic = calc_expected_pulls(0, opening_free_count=10)
+            e_6d_basic = calc_expected_6stars(0, opening_free_count=10)
+            e_p_after_strategy2 += p_this_pull_hit * e_pd_basic
+            e_6_after_strategy2 += p_this_pull_hit * e_6d_basic
+            e_lim_after_strategy2 += p_this_pull_hit * (
+                1 + (e_6d_basic - 1) * P_DISTORTED_LIMITED
             )
 
         # 30 抽奖励判定 (注意：这是在当前抽数达到 30 时额外赠送，不停止过程)
         if global_pull_count == 30:
             exp_6_in_pity += prob_alive * EXP_6_IN_30_GIFT
+            exp_limited_in_pity += (
+                prob_alive * EXP_6_IN_30_GIFT * EXPECTED_LIMITED_PER_6_IN_PITY
+            )
 
         # 更新概率：进入下一抽的前提是这一抽没出金
         prob_alive *= 1 - p_hit_6
@@ -253,54 +274,71 @@ def analyze_pity_building_roi(
 
     has_60_end = current_pool_pulls + x_pity_target >= 60
     if has_60_end and is_next_pool_target:
-        e_p_after_strategy2 += prob_alive * calc_expected_pulls(
-            current_y, opening_free_count=20
-        )
-        e_6_after_strategy2 += prob_alive * calc_expected_6stars(
-            current_y, opening_free_count=20
-        )
+        e_p_after = calc_expected_pulls(current_y, opening_free_count=20)
+        e_6_after = calc_expected_6stars(current_y, opening_free_count=20)
+        e_p_after_strategy2 += prob_alive * e_p_after
+        e_6_after_strategy2 += prob_alive * e_6_after
+        e_lim_after_strategy2 += prob_alive * (1 + (e_6_after - 1) * P_DISTORTED_LIMITED)
     elif has_60_end and not is_next_pool_target:
         # 下个池不是目标，先免费垫 10 抽，水位从 current_y 开始
         ex_6, y_af = simulate_10_pity_free(current_y)
-        e_p_after_strategy2 += prob_alive * calc_expected_pulls(
-            y_af, opening_free_count=10
-        )
-        e_6_after_strategy2 += prob_alive * (
-            ex_6 + calc_expected_6stars(y_af, opening_free_count=10)
+        e_p_after = calc_expected_pulls(y_af, opening_free_count=10)
+        e_6_after = calc_expected_6stars(y_af, opening_free_count=10)
+        e_p_after_strategy2 += prob_alive * e_p_after
+        e_6_after_strategy2 += prob_alive * (ex_6 + e_6_after)
+        e_lim_after_strategy2 += prob_alive * (
+            ex_6 * EXPECTED_LIMITED_PER_6_IN_PITY
+            + (1 + (e_6_after - 1) * P_DISTORTED_LIMITED)
         )
     else:
-        e_p_after_strategy2 += prob_alive * calc_expected_pulls(
-            current_y, opening_free_count=10
-        )
-        e_6_after_strategy2 += prob_alive * calc_expected_6stars(
-            current_y, opening_free_count=10
-        )
+        e_p_after = calc_expected_pulls(current_y, opening_free_count=10)
+        e_6_after = calc_expected_6stars(current_y, opening_free_count=10)
+        e_p_after_strategy2 += prob_alive * e_p_after
+        e_6_after_strategy2 += prob_alive * e_6_after
+        e_lim_after_strategy2 += prob_alive * (1 + (e_6_after - 1) * P_DISTORTED_LIMITED)
 
     # 汇总总期望
     e_pulls_pity_strategy = exp_pulls_in_pity_actual + e_p_after_strategy2
     e_6star_pity_strategy = exp_6_in_pity + e_6_after_strategy2
+    e_limited_pity_strategy = exp_limited_in_pity + e_lim_after_strategy2
+    e_weapon_pity_strategy = e_6star_pity_strategy * WEAPON_PULLS_PER_6STAR
 
     # --- 第四步：ROI 计算 ---
     delta_cost = e_pulls_pity_strategy - e_pulls_direct
-    delta_harvest = e_6star_pity_strategy - e_6star_direct
+    delta_6star = e_6star_pity_strategy - e_6star_direct
+    delta_limited = e_limited_pity_strategy - e_limited_direct
+    delta_weapon = e_weapon_pity_strategy - e_weapon_direct
 
-    # ROI 计算
-    roi = delta_harvest / delta_cost if delta_cost > 0 else float("inf")
+    roi_6star = delta_6star / delta_cost if delta_cost > 0 else float("inf")
+    roi_limited = delta_limited / delta_cost if delta_cost > 0 else float("inf")
+    roi_weapon = delta_weapon / delta_cost if delta_cost > 0 else float("inf")
 
     # 始终以单纯 y=0 开局作为对比基准 (不含特殊奖励加速)
-    baseline = calc_expected_6stars(0, opening_free_count=10) / calc_expected_pulls(
-        0, opening_free_count=10
-    )
+    e_p_base = calc_expected_pulls(0, opening_free_count=10)
+    e_6_base = calc_expected_6stars(0, opening_free_count=10)
+    baseline_6star = e_6_base / e_p_base
+    baseline_limited = (1 + (e_6_base - 1) * P_DISTORTED_LIMITED) / e_p_base
+    baseline_weapon = (e_6_base * WEAPON_PULLS_PER_6STAR) / e_p_base
 
     return (
         delta_cost,
-        delta_harvest,
-        roi,
-        baseline,
+        delta_6star,
+        delta_limited,
+        delta_weapon,
+        roi_6star,
+        roi_limited,
+        roi_weapon,
+        baseline_6star,
+        baseline_limited,
+        baseline_weapon,
         e_pulls_direct,
         e_pulls_pity_strategy,
         e_6star_direct,
         e_6star_pity_strategy,
+        e_limited_direct,
+        e_limited_pity_strategy,
+        e_weapon_direct,
+        e_weapon_pity_strategy,
     )
 
 
@@ -335,7 +373,10 @@ def interactive_mode():
             res = analyze_pity_building_roi(
                 y, x, current_pool_pulls=cp, is_next_pool_target=target
             )
-            dc, dh, roi, base, e_pd, e_ps, e_6d, e_6s = res
+            (
+                dc, d6, dlim, dweap, roi6, roilim, roiweap, b6, blim, bweap,
+                epd, eps, e6d, e6s, elimd, elims, ewd, ews
+            ) = res
 
             # 格式化输出
             print("-" * 50)
@@ -345,17 +386,18 @@ def interactive_mode():
             )
             print(f"【详细数据】")
             print(
-                f"  基准期望值: 获取目标 UP 角色平均花费 {e_pd:.2f} 抽 | 平均获取六星 {e_6d:.4f}"
+                f"  不垫刀期望值: 获取目标 UP 角色平均花费 {epd:.2f} 抽"
             )
+            print(f"    - 平均获取六星 {e6d:.4f} | 平均获取限定 {elimd:.4f} | 平均获取武器抽 {ewd:.2f}")
             print(
-                f"  垫刀后期望值: 获取目标 UP 角色平均花费 {e_ps:.2f} 抽 | 平均获取六星 {e_6s:.4f}"
+                f"  垫刀后期望值: 获取目标 UP 角色平均花费 {eps:.2f} 抽"
             )
-            print(f" 相当于多抽 {e_ps - e_pd:.2f} 抽，换取了 {e_6s - e_6d:.4f} 个六星")
-            print(f"  垫刀成本 (Delta Cost): {dc:.2f}")
-            print(f"  垫刀收益 (Delta Harvest): {dh:.4f}")
+            print(f"    - 平均获取六星 {e6s:.4f} | 平均获取限定 {elims:.4f} | 平均获取武器抽 {ews:.2f}")
+            print(f"  相当于多抽 {eps - epd:.2f} 抽，换取了 {d6:.4f} 个六星(含 {dlim:.4f} 个限定) 以及 {dweap:.2f} 抽武器抽（不考虑四五星角色的产出）")
             print(f"【分析结论】")
-            print(f"  垫刀 ROI: {roi:.4f}")
-            print(f"  对比基准 (0水位效率): {base:.4f}")
+            print(f"  [六星] 垫刀 ROI: {roi6:.4f} (基准: {b6:.4f}) {'√' if roi6 > b6 else '×'}")
+            print(f"  [限定] 垫刀 ROI: {roilim:.4f} (基准: {blim:.4f}) {'√' if roilim > blim else '×'}")
+            print(f"  [武器] 垫刀 ROI: {roiweap:.4f} (基准: {bweap:.4f}) {'√' if roiweap > bweap else '×'}")
             print("-" * 50)
 
         except ValueError:
