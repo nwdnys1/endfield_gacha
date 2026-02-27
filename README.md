@@ -1,6 +1,6 @@
 # 终末地垫刀收益分析
 
-- 视频：https://www.bilibili.com/video/BV1J6A2zpEKi/?pop_share=1&spm_id_from=333.40164.0.0&vd_source=afe773a10ce28a886979173e5e8bfc2d
+- 视频：https://www.bilibili.com/video/BV1J6A2zpEKi
 - 直接点开exe即可使用
 - 输入参数：
 
